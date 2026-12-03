@@ -1,0 +1,79 @@
+# 库房打印终端标签模板网关 —— Docker Compose 编排
+#
+# 启动：
+#   docker compose up --build            # 启动 origin + gateway（前台看日志）
+#   docker compose up -d --build         # 后台启动
+#   浏览器打开 http://localhost:8000/docs （网关 Swagger）或 http://localhost:8000/ 控制台
+#
+# 运行并发自测（一次性 test profile 容器）：
+#   docker compose --profile test run --rm selftest
+#
+# 仅做配置校验：
+#   docker compose config
+
+name: label-template-gateway
+
+services:
+  origin:
+    build:
+      context: ./origin
+    image: label-origin:1.0
+    container_name: label-origin
+    environment:
+      ORIGIN_MAX_AGE: "10"
+    ports:
+      # 样例源站也暴露到宿主，便于直接观测；终端正常只走 gateway:8000
+      - "8001:8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/admin/health', timeout=3).status == 200 else 1)"
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 2s
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: ./gateway
+    image: label-gateway:1.0
+    container_name: label-gateway
+    depends_on:
+      origin:
+        condition: service_healthy
+    environment:
+      ORIGIN_BASE_URL: "http://origin:8001"
+      GATEWAY_DEFAULT_MAX_AGE: "10"
+      ORIGIN_READ_TIMEOUT_S: "60"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status == 200 else 1)"
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+  selftest:
+    build:
+      context: ./tests
+    image: label-selftest:1.0
+    container_name: label-selftest
+    profiles: ["test"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+      origin:
+        condition: service_healthy
+    environment:
+      GATEWAY_BASE_URL: "http://gateway:8000"
+      ORIGIN_BASE_URL: "http://origin:8001"
+    command: ["python", "concurrency_check.py"]

@@ -1,0 +1,100 @@
+==============================================================================
+标签模板网关 · 换版并发复验自测
+GATEWAY = http://127.0.0.1:8000
+ORIGIN  = http://127.0.0.1:8001
+==============================================================================
+health: HTTP 200 {'status': 'ok', 'gateway': 'ok', 'origin_reachable': True, 'origin_base_url': 'http://127.0.0.1:8001', 'single_worker_singleflight': True}
+
+== DOCS  /docs 与 OpenAPI 暴露操作 ==
+[PASS] DOCS-1  GET /docs 返回 Swagger UI  | status=200, bytes=962
+[PASS] DOCS-2  OpenAPI 覆盖取模板/换版/慢回包/缓存/重置全部接口  | 13 paths present
+[PASS] DOCS-3  模板接口在 /docs 暴露 Accept-Language 头参数  | params=['Accept-Language']
+[PASS] DOCS-4  根路径中文控制台可访问  | status=200
+
+== S0 初始公版：MISS 入缓存 + 二次 HIT ==
+[PASS] S0-0    重置后源站处于 public 公版模式  | mode=public
+[PASS] S0-1    无 Accept-Language 取到公版 v1 正文  | status=200, marker=True
+[PASS] S0-2    首次请求网关 X-Cache=MISS 且键为 default  | X-Cache=MISS, key=default
+[PASS] S0-3    网关透传源站 ETag "pub-1" 与 Vary  | etag="pub-1", vary=Accept-Language
+[PASS] S0-4    第二次请求 X-Cache=HIT（max-age 内不走源站）  | X-Cache=HIT
+[PASS] S0-5    公版在 max-age 内只回源 1 次  | origin default 200 count=1
+
+== S1 换版到中英文分版：语言桶隔离 ==
+[PASS] S1-0    网关换版接口成功并切换源站到 i18n  | HTTP 200
+[PASS] S1-1    换版使网关缓存代次失效/摘除旧条目  | removed=1
+[PASS] S1-2    Accept-Language: zh-CN 取到中文 v1  | status=200, cache=MISS, key=zh
+[PASS] S1-3    中文请求缓存键 zh、MISS、ETag "zh-1"  | key=zh, cache=MISS, etag="zh-1"
+[PASS] S1-4    zh-TW 归一到同一中文桶且 HIT 同一正文  | cache=HIT
+[PASS] S1-5    Accept-Language: en-US 取到英文 v1（独立回源）  | status=200, cache=MISS, key=en
+[PASS] S1-6    英文请求缓存键 en、MISS、ETag "en-1"  | key=en
+[PASS] S1-7    en-GB 命中英文桶 HIT  | cache=HIT
+[PASS] S1-8    未知语言 fr-FR 由公版兜底（i18n 模式下 default 桶）  | key=default, cache=MISS
+[PASS] S1-9    中文正文不含英文/公版标记  | zh body isolated
+[PASS] S1-10   英文正文不含中文/公版标记  | en body isolated
+[PASS] S1-11   拿到分语言模板后，另一种语言请求不共用它（字节两两不同）  | len zh/en/pub=816/845/825
+[PASS] S1-12   缓存快照同时存在 zh/en/default 三个独立条目  | keys=['default', 'en', 'zh']
+[PASS] S1-13   zh/en 各自只在首次 MISS 回源 1 次（HIT 不回源）  | zh 200=1, en 200=1
+
+== S2 真实 max-age 过期 + ETag 304 + 6 并发同语言单飞 ==
+[PASS] S2-0    源站 max-age 调整为 2s  | HTTP 200
+[PASS] S2-1    预热中文模板 MISS 并缓存  | cache=MISS
+[PASS] S2-2    缓存条目新鲜且 TTL≈2s  | state=fresh, ttl=2.0
+  … 等待 2.3s 让 max-age 自然过期 …
+[PASS] S2-3    max-age 到期后条目变为 stale（仍保留正文/ETag）  | state=stale, ttl=0.0
+[PASS] S2-4    源站闸门武装成功  | HTTP 200
+[PASS] S2-5    并发复验期间源站出现 1 个 pending 的 zh 请求  | pending=6
+[PASS] S2-6    复验请求携带发起时 ETag 的 If-None-Match: "zh-1"  | inm="zh-1"
+[PASS] S2-7    同一语言 6 个并发复验只向源站发出 1 次请求（单飞）  | origin zh requests since arm=1: [(6, '"zh-1"', 'pending')]
+[PASS] S2-8    网关缓存条目处于 revalidating 且等待者计数>=5  | entry={'key': 'zh', 'state': 'revalidating', 'etag': '"zh-1"', 'generation': 0, 'waiters': 5, 'body_bytes': 973, 'body_sha256_16': 'cc49af2c9a2c184e', 'body_preview': '============================================================ ⏎ 【中文模板 · 库房入库标签 / CHINESE EDITION】 ⏎ ', 'max_age': 2, 'expires_in_s': 0.0, 'last_outcome': '200', 'origin_request_id': '9007a99b'}
+[PASS] S2-9    闸门释放成功  | HTTP 200
+[PASS] S2-10   6 个并发请求全部 200 且正文均为发起时选中的 ZH-v1（304 续用快照）  | statuses=[200, 200, 200, 200, 200, 200], distinct_bodies=1
+[PASS] S2-11   6 个调用方共享同一次 304 复验结果（X-Cache=REVALIDATED_304, commit=committed）  | x-cache=['REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304']
+[PASS] S2-12   源站最终仅记录 1 次 zh 复验且应答 304  | records=[(6, 304, '"zh-1"', 453)]
+[PASS] S2-13   网关单飞计数：5 个并发请求加入 leader 的 Future  | joined delta=5 (before=0, after=5)
+[PASS] S2-14   304 后条目重新 fresh 且 ETag 不变、TTL 续期  | entry={'key': 'zh', 'state': 'fresh', 'etag': '"zh-1"', 'generation': 0, 'waiters': 0, 'body_bytes': 973, 'body_sha256_16': 'cc49af2c9a2c184e', 'body_preview': '============================================================ ⏎ 【中文模板 · 库房入库标签 / CHINESE EDITION】 ⏎ ', 'max_age': 2, 'expires_in_s': 1.79, 'last_outcome': '304', 'origin_request_id': 'af44e72b'}
+[PASS] S2-15   续期后再请求直接 HIT  | X-Cache=HIT
+
+== S3 公版在途复验遇换版：迟到 304 不得让公版重新入缓存 ==
+[PASS] S3-0    公版预热 PUB-v1 成功  | cache=MISS
+[PASS] S3-1    default 条目存在且 fresh  | entry={'key': 'default', 'state': 'fresh', 'etag': '"pub-1"', 'generation': 0, 'waiters': 0, 'body_bytes': 973, 'body_sha256_16': 'ccff53e2a8556f94', 'body_preview': '============================================================ ⏎ 【公版模板 / PUBLIC GENERIC EDITION】 ⏎ ---------------', 'max_age': 10, 'expires_in_s': 10.0, 'last_outcome': '200', 'origin_request_id': 'fe33df04'}
+[PASS] S3-2    公版条目被强制置过期（保留正文/ETag 供复验）  | HTTP 200
+[PASS] S3-3    公版复验请求已在源站挂起  | pending seq=2
+[PASS] S3-4    在途复验携带 If-None-Match "pub-1"（发起时选中 ETag）  | inm="pub-1"
+[PASS] S3-5    换版到 i18n 成功  | HTTP 200
+[PASS] S3-6    换版失效后网关缓存中已无 default 公版条目  | keys=[]
+[PASS] S3-7    释放迟到复验闸门  | HTTP 200
+[PASS] S3-8    发起复验的请求正常拿到 200 响应  | resp=200
+[PASS] S3-9    收到 304 时只续用发起复验时选中的公版正文 PUB-v1  | marker ok=True
+[PASS] S3-10   该迟到 304 的提交被代次拦截（X-Cache=..._GENERATION_REJECTED, commit=rejected）  | X-Cache=REVALIDATED_304_GENERATION_REJECTED, commit=rejected
+[PASS] S3-11   源站侧迟到复验最终为 304（公版版本未变）  | records=[(2, 304, '"pub-1"')]
+[PASS] S3-12   ★ 迟到的 304 答复没有让公版重新进入缓存  | keys=[]
+[PASS] S3-13   网关记录到 1 次代次拦截提交  | rejected delta=1 (total=1)
+[PASS] S3-14   换版后新的无语言请求是 MISS 并从 i18n 源站拿到公版兜底 v1  | X-Cache=MISS
+[PASS] S3-15   源站新增 1 次不带 If-None-Match 的完整请求（证明新请求重新回源）  | records=[(2, 304, '"pub-1"'), (3, 200, '')]
+[PASS] S3-16   换版后 zh/en 请求分别拿到 ZH-v1 / EN-v1 且不与公版共用  | zh=MISS, en=MISS
+
+== S4 换版并发布公版 v2：4 并发公版复验单飞 + 迟到 200 代次拒绝 ==
+[PASS] S4-1    4 并发中仅 leader 的 1 个公版复验在源站挂起  | pending=2, count=1
+[PASS] S4-2    在途复验 INM="pub-1"  | inm="pub-1"
+[PASS] S4-3    换版并发布公版 v2 成功  | HTTP 200, versions={'public': 2, 'zh': 1, 'en': 1}
+[PASS] S4-4    换版失效后 default 缓存条目被摘除  | keys=[]
+[PASS] S4-5    4 个并发请求全部 200，且拿到源站新公版 PUB-v2（迟到 200 的正文仍返回给调用方）  | statuses=[200, 200, 200, 200], markers=[False, False, False, False]
+[PASS] S4-6    4 个调用方共享同一次被代次拒绝的 200 结果  | x-cache=['REVALIDATED_200_GENERATION_REJECTED', 'REVALIDATED_200_GENERATION_REJECTED', 'REVALIDATED_200_GENERATION_REJECTED', 'REVALIDATED_200_GENERATION_REJECTED'], commit=['rejected', 'rejected', 'rejected', 'rejected']
+[PASS] S4-7    源站那 1 个在途请求按新版本判定为 200 且变体版本=2  | records=[(2, 200, 2, '"pub-1"')]
+[PASS] S4-8    ★ 迟到的 200 新正文同样没有写入 default 缓存  | keys=[]
+[PASS] S4-9    网关记录到 1 次 200 迟到提交代次拦截  | rejected delta=1
+[PASS] S4-10   4 并发中 3 个加入单飞  | joined delta=3
+[PASS] S4-11   换版后的新请求 MISS 并拿到 PUB-v2（新回源，非迟到答复）  | cache=MISS, etag="pub-2"
+[PASS] S4-12   源站 default 记录变为 2 条：在途复验(INM pub-1,200) + 新完整请求(无 INM,200)  | records=[(2, 200, '"pub-1"'), (3, 200, '')]
+[PASS] S4-13   中文桶仍为 ZH-v1 且与公版 v2 隔离  | cache=MISS, key=zh
+
+== S5 慢回包旋钮端到端 ==
+[PASS] S5-0a   S5 前置：换版到 i18n  | HTTP 200
+[PASS] S5-0    经网关设置源站慢延迟 700ms 成功  | HTTP 200
+[PASS] S5-1    慢回包生效：网关请求耗时 >= ~0.65s 且正常返回 EN-v1  | elapsed=0.71s, status=200
+[PASS] S5-2    关闭延迟后请求快速返回 ZH-v1  | elapsed=0.004s
+
+==============================================================================
+SELF-TEST RESULT: 74 passed / 0 failed / 74 checks
+ALL CHECKS PASSED ✅
+==============================================================================

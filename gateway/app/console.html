@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>入库标签模板网关 · 运维控制台</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --muted:#94a3b8;
+          --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:var(--muted); font-size:13px; }
+  header a { color:var(--accent); text-decoration:none; font-size:13px; border:1px solid var(--line); padding:4px 10px; border-radius:6px; }
+  header a:hover { border-color:var(--accent); }
+  #health { margin-left:auto; font-size:13px; font-family:var(--mono); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; background:var(--warn); }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--err); }
+  main { display:grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap:16px; padding:20px 24px 60px; max-width:1500px; margin:0 auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .card h2 { font-size:15px; margin:0 0 4px; }
+  .card .desc { color:var(--muted); font-size:12px; margin:0 0 12px; line-height:1.6; }
+  label { font-size:13px; color:var(--muted); display:block; margin:10px 0 4px; }
+  input, select { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0b1220; color:var(--fg); font-size:13px; font-family:var(--mono); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .row > * { flex:1; }
+  button { cursor:pointer; border:1px solid var(--line); background:#273449; color:var(--fg); padding:8px 12px; border-radius:8px; font-size:13px; transition:.15s; white-space:nowrap; }
+  button:hover { border-color:var(--accent); color:#fff; }
+  button.primary { background:#0369a1; border-color:#0284c7; }
+  button.danger { background:#7f1d1d; border-color:#b91c1c; }
+  button.ok { background:#14532d; border-color:#16a34a; }
+  button:disabled { opacity:.5; cursor:not-wait; }
+  pre { background:#0b1220; border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-family:var(--mono);
+        font-size:12px; line-height:1.55; overflow:auto; max-height:340px; white-space:pre-wrap; word-break:break-all; margin:10px 0 0; }
+  .meta { font-family:var(--mono); font-size:12px; color:var(--accent); margin-top:8px; white-space:pre-wrap; word-break:break-all; }
+  table { width:100%; border-collapse:collapse; font-size:12px; font-family:var(--mono); margin-top:8px; }
+  th, td { border-bottom:1px solid var(--line); padding:5px 6px; text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--card); }
+  .tag { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid var(--line); }
+  .tag.fresh { color:var(--ok); border-color:var(--ok); }
+  .tag.stale { color:var(--warn); border-color:var(--warn); }
+  .tag.revalidating { color:var(--accent); border-color:var(--accent); }
+  .tag.pending { color:var(--warn); } .tag[title] { cursor:help; }
+  .full { grid-column:1/-1; }
+  .hint { font-size:12px; color:var(--muted); margin-top:10px; line-height:1.7; }
+  code { background:#0b1220; padding:1px 6px; border-radius:5px; font-family:var(--mono); color:#fca5a5; }
+  .scroll { max-height:360px; overflow:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏷️ 库房入库标签模板网关</h1>
+  <span class="sub">FastAPI 网关 · 本地样例源站 · Vary / max-age / ETag 单飞复验</span>
+  <a href="/docs" target="_blank">📖 Swagger /docs</a>
+  <a href="/redoc" target="_blank">ReDoc</a>
+  <span id="health"><span class="dot" id="healthDot"></span><span id="healthText">检查中…</span></span>
+</header>
+
+<main>
+  <!-- 取模板 -->
+  <section class="card">
+    <h2>① 取模板（终端视角）</h2>
+    <p class="desc">同一地址 <code>GET /api/templates/inbound-label</code>，用 Accept-Language 选择公版 / 中文 / 英文。响应头 X-Cache 显示命中方式。</p>
+    <label>Accept-Language</label>
+    <select id="lang">
+      <option value="">（不发送 / 公版 default）</option>
+      <option value="zh-CN">zh-CN → 中文模板</option>
+      <option value="zh-TW">zh-TW → 中文模板</option>
+      <option value="en-US">en-US → English</option>
+      <option value="en-GB">en-GB → English</option>
+      <option value="fr-FR">fr-FR → 公版兜底</option>
+    </select>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="btnGet">下载模板</button>
+      <button id="btnGet5">连续取 5 次</button>
+    </div>
+    <div class="meta" id="getMeta"></div>
+    <pre id="getBody">点击“下载模板”查看正文…</pre>
+  </section>
+
+  <!-- 换版 -->
+  <section class="card">
+    <h2>② 换版（公版 → 中英文分版）</h2>
+    <p class="desc">切换源站模式并令网关缓存代次失效：换版前在途的迟到复验答复不会回写缓存。</p>
+    <div class="row">
+      <button id="btnModePublic">切换为「公版」模式</button>
+      <button class="primary" id="btnModeI18n">切换为「中英文分版」</button>
+    </div>
+    <label>可选：换版同时发布版本号（留空则不改版本）</label>
+    <div class="row">
+      <input id="verPub" placeholder="公版版本, 如 2" inputmode="numeric">
+      <input id="verZh" placeholder="中文版本, 如 2" inputmode="numeric">
+      <input id="verEn" placeholder="英文版本, 如 2" inputmode="numeric">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="ok" id="btnSwitchVer">换版并发布指定版本</button>
+      <button id="btnPublishZh">仅发布中文 +1</button>
+    </div>
+    <pre id="switchOut">尚未执行换版。</pre>
+  </section>
+
+  <!-- 慢回包模拟 -->
+  <section class="card">
+    <h2>③ 模拟源站慢回包 / 并发闸门</h2>
+    <p class="desc">固定延迟会作用于每个模板请求；闸门武装后请求在源站挂起，释放后才应答——用于确定性复现并发复验。</p>
+    <label>固定慢延迟 delay_ms（0–60000）</label>
+    <div class="row">
+      <input id="slowMs" value="1500" inputmode="numeric">
+      <button id="btnSlowSet">设置延迟</button>
+      <button id="btnSlowOff">关闭延迟</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="danger" id="btnGateArm">🔒 武装闸门（挂起模板请求）</button>
+      <button class="ok" id="btnGateRelease">🔓 释放闸门</button>
+    </div>
+    <div class="meta" id="slowMeta"></div>
+  </section>
+
+  <!-- 缓存观测 -->
+  <section class="card">
+    <h2>④ 网关缓存状态</h2>
+    <p class="desc">语言桶相互独立；generation 为缓存代次，commit_rejected_generation 记录被代次拦截的迟到提交。</p>
+    <div class="row">
+      <button id="btnCacheRefresh">刷新缓存</button>
+      <button id="btnExpireAll">全部置过期</button>
+      <button class="danger" id="btnCacheClear">清空缓存</button>
+    </div>
+    <div class="scroll"><table id="cacheTable"><thead><tr>
+      <th>key</th><th>state</th><th>etag</th><th>gen</th><th>wait</th><th>bytes</th><th>sha16</th><th>TTLs</th><th>outcome</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div class="meta" id="cacheMetrics"></div>
+  </section>
+
+  <!-- 源站观测 -->
+  <section class="card full">
+    <h2>⑤ 源站请求日志与状态</h2>
+    <p class="desc">可核对同一语言并发复验是否只产生 1 个源站请求、INM 是否为发起时 ETag、最终是 304 还是 200。</p>
+    <div class="row">
+      <button id="btnOriginRefresh">刷新日志</button>
+      <button id="btnOriginClear">清空日志</button>
+      <button id="btnReset" class="danger">一键重置全部（源站+网关）</button>
+      <label style="flex:0 0 auto;margin:0;display:flex;align-items:center;gap:6px;color:var(--fg)">
+        <input type="checkbox" id="autoRefresh" checked style="width:auto"> 5s 自动刷新
+      </label>
+    </div>
+    <div class="meta" id="originState"></div>
+    <div class="scroll"><table id="logTable"><thead><tr>
+      <th>seq</th><th>id</th><th>lang</th><th>bucket</th><th>INM</th><th>variant</th><th>ver</th><th>status</th><th>耗时ms</th><th>闸门等待ms</th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="hint">命令行完整并发自测：<code>docker compose --profile test run --rm selftest</code>
+      （无 Docker 时可用 <code>tests/run_local.sh</code>，结果见 <code>tests/results/</code>）。</p>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+async function api(method, path, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const text = await r.text();
+  let data; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: r.status, headers: r.headers, data };
+}
+function showMeta(el, pairs) { el.textContent = pairs.map(([k,v]) => `${k}: ${v}`).join('\n'); }
+function esc(s){ return String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+async function refreshHealth() {
+  try {
+    const { data } = await api('GET', '/api/health');
+    const ok = data.origin_reachable;
+    $('healthDot').className = 'dot ' + (ok ? 'ok' : 'bad');
+    $('healthText').textContent = ok ? '网关正常 · 源站可达' : '网关正常 · 源站不可达';
+  } catch (e) { $('healthDot').className = 'dot bad'; $('healthText').textContent = '网关不可达'; }
+}
+
+async function doGet(times = 1) {
+  const lang = $('lang').value;
+  const out = [];
+  for (let i = 0; i < times; i++) {
+    const t0 = performance.now();
+    const headers = {}; if (lang) headers['Accept-Language'] = lang;
+    const r = await fetch('/api/templates/inbound-label', { headers });
+    const body = await r.text();
+    const ms = Math.round(performance.now() - t0);
+    out.push({ r, body, ms });
+  }
+  const last = out[out.length - 1];
+  $('getBody').textContent = last.body;
+  const h = last.r.headers;
+  showMeta($('getMeta'), [
+    ['HTTP', last.r.status + ` (${last.ms}ms)`],
+    ['Accept-Language', lang || '(未发送)'],
+    ['X-Cache', h.get('x-cache')],
+    ['X-Cache-Commit', h.get('x-cache-commit')],
+    ['X-Cache-Key', h.get('x-cache-key')],
+    ['X-Cache-Generation', h.get('x-cache-generation')],
+    ['ETag', h.get('etag')],
+    ['Cache-Control', h.get('cache-control')],
+    ['X-Origin-Request-Id', h.get('x-origin-request-id')],
+    times > 1 ? ['五次 X-Cache', out.map(o => o.r.headers.get('x-cache')).join(' → ')] : null,
+  ].filter(Boolean));
+}
+$('btnGet').onclick = () => doGet(1);
+$('btnGet5').onclick = () => doGet(5);
+
+async function doSwitch(payload, label) {
+  $('switchOut').textContent = '执行中…';
+  const { status, data } = await api('POST', '/api/admin/switch-mode', payload);
+  $('switchOut').textContent = `[${label}] HTTP ${status}\n` + JSON.stringify(data, null, 2);
+  refreshCache(); refreshOrigin();
+}
+$('btnModePublic').onclick = () => doSwitch({ mode: 'public' }, '公版模式');
+$('btnModeI18n').onclick = () => doSwitch({ mode: 'i18n' }, '中英文分版');
+$('btnSwitchVer').onclick = () => {
+  const p = { mode: 'i18n' };
+  const pv = parseInt($('verPub').value, 10), zv = parseInt($('verZh').value, 10), ev = parseInt($('verEn').value, 10);
+  if (pv) p.public_version = pv; if (zv) p.zh_version = zv; if (ev) p.en_version = ev;
+  doSwitch(p, '换版并发布版本');
+};
+$('btnPublishZh').onclick = async () => {
+  const { status, data } = await api('POST', '/api/admin/publish', { variant: 'zh' });
+  $('switchOut').textContent = `[发布中文 +1] HTTP ${status}\n` + JSON.stringify(data, null, 2);
+  refreshCache(); refreshOrigin();
+};
+
+$('btnSlowSet').onclick = async () => {
+  const delay_ms = Math.max(0, Math.min(60000, parseInt($('slowMs').value, 10) || 0));
+  const { status, data } = await api('POST', '/api/admin/origin/slow', { delay_ms });
+  $('slowMeta').textContent = `设置慢延迟 ${delay_ms}ms → HTTP ${status}; 源站 slow_delay_ms=${data?.origin_state?.slow_delay_ms}`;
+  refreshOrigin();
+};
+$('btnSlowOff').onclick = async () => {
+  $('slowMs').value = 0;
+  await api('POST', '/api/admin/origin/slow', { delay_ms: 0 });
+  $('slowMeta').textContent = '慢延迟已关闭'; refreshOrigin();
+};
+$('btnGateArm').onclick = async () => {
+  const { status, data } = await api('POST', '/api/admin/origin/gate/arm');
+  $('slowMeta').textContent = `闸门已武装 → HTTP ${status}; gate_closed=${data?.origin_state?.gate_closed}`;
+  refreshOrigin();
+};
+$('btnGateRelease').onclick = async () => {
+  const { status, data } = await api('POST', '/api/admin/origin/gate/release');
+  $('slowMeta').textContent = `闸门已释放 → HTTP ${status}; gate_closed=${data?.origin_state?.gate_closed}`;
+  refreshOrigin();
+};
+
+async function refreshCache() {
+  const { status, data } = await api('GET', '/api/admin/cache');
+  if (status !== 200) { $('cacheTable').querySelector('tbody').innerHTML = '<tr><td colspan=9>加载失败</td></tr>'; return; }
+  const tb = $('cacheTable').querySelector('tbody');
+  tb.innerHTML = (data.entries || []).map(e => `<tr>
+    <td><b>${esc(e.key)}</b></td>
+    <td><span class="tag ${esc(e.state)}">${esc(e.state)}</span></td>
+    <td>${esc(e.etag)}</td><td>${e.generation}</td><td>${e.waiters}</td>
+    <td>${e.body_bytes}</td><td>${esc(e.body_sha256_16)}</td><td>${e.expires_in_s}s</td>
+    <td>${esc(e.last_outcome)}</td></tr>`).join('') || '<tr><td colspan=9 style="color:var(--muted)">（缓存为空）</td></tr>';
+  $('cacheMetrics').textContent = 'metrics: ' + Object.entries(data.metrics || {}).map(([k,v]) => `${k}=${v}`).join('  ');
+}
+$('btnCacheRefresh').onclick = refreshCache;
+$('btnCacheClear').onclick = async () => { await api('POST', '/api/admin/cache/clear', { reason: 'console' }); refreshCache(); };
+$('btnExpireAll').onclick = async () => { await api('POST', '/api/admin/cache/expire', { key: 'all' }); refreshCache(); };
+
+async function refreshOrigin() {
+  const [st, lg] = await Promise.all([api('GET', '/api/admin/origin/status'), api('GET', '/api/admin/origin/requests?limit=80')]);
+  const s = st.data || {};
+  $('originState').textContent =
+    `mode=${s.mode}  versions=${JSON.stringify(s.versions)}  max_age=${s.max_age}s  slow=${s.slow_delay_ms}ms  ` +
+    `gate_closed=${s.gate_closed}  in_flight=${s.in_flight}  total_template=${s.total_template_requests}  ` +
+    `counters=${JSON.stringify(s.counters || {})}`;
+  const rows = (lg.data?.requests || []).slice().reverse();
+  $('logTable').querySelector('tbody').innerHTML = rows.map(r => `<tr>
+    <td>${r.seq}</td><td>${esc(r.id)}</td><td title="${esc(r.lang_header)}">${esc((r.lang_header||'—').slice(0,18))}</td>
+    <td>${esc(r.bucket)}</td><td>${esc(r.inm || '—')}</td><td>${esc(r.variant || '…')}</td><td>${r.version ?? '…'}</td>
+    <td><span class="tag ${r.status === 'pending' ? 'pending' : (r.status === 304 ? 'fresh' : '')}">${esc(r.status)}</span></td>
+    <td>${r.duration_ms ?? '…'}</td><td>${r.gate_waited_ms ?? 0}</td></tr>`).join('')
+    || '<tr><td colspan=10 style="color:var(--muted)">（暂无请求）</td></tr>';
+}
+$('btnOriginRefresh').onclick = refreshOrigin;
+$('btnOriginClear').onclick = async () => { await api('POST', '/api/admin/origin/requests/clear'); refreshOrigin(); };
+$('btnReset').onclick = async () => {
+  if (!confirm('确认重置源站到公版 v1 初始态并清空网关缓存？')) return;
+  await api('POST', '/api/admin/reset');
+  await Promise.all([refreshCache(), refreshOrigin(), refreshHealth()]);
+  $('switchOut').textContent = '已一键重置。';
+};
+
+async function tick() { await refreshHealth(); refreshCache(); refreshOrigin(); }
+tick();
+setInterval(() => { if ($('autoRefresh').checked) { refreshCache(); refreshOrigin(); } }, 5000);
+</script>
+</body>
+</html>
