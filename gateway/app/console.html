@@ -61,7 +61,7 @@
   <!-- 取模板 -->
   <section class="card">
     <h2>① 取模板（终端视角）</h2>
-    <p class="desc">同一地址 <code>GET /api/templates/inbound-label</code>，用 Accept-Language 选择公版 / 中文 / 英文。响应头 X-Cache 显示命中方式。</p>
+    <p class="desc">同一地址 <code>GET /api/templates/inbound-label</code>，用 Accept-Language 选择公版 / 中文 / 英文。浏览器自动带 <code>Accept-Encoding: gzip</code>，网关压缩后更小才发 gzip（本页透明解压）。响应头 X-Cache 显示命中方式、X-Gzip-Status 显示压缩处置。</p>
     <label>Accept-Language</label>
     <select id="lang">
       <option value="">（不发送 / 公版 default）</option>
@@ -102,13 +102,19 @@
 
   <!-- 慢回包模拟 -->
   <section class="card">
-    <h2>③ 模拟源站慢回包 / 并发闸门</h2>
-    <p class="desc">固定延迟会作用于每个模板请求；闸门武装后请求在源站挂起，释放后才应答——用于确定性复现并发复验。</p>
+    <h2>③ 模拟源站慢回包 / 并发闸门 / 压缩延迟</h2>
+    <p class="desc">固定延迟会作用于每个模板请求；闸门武装后请求在源站挂起，释放后才应答——用于确定性复现并发复验。gzip 压缩延迟作用于网关压缩环节，用于演练“换版后迟到压缩”竞态。</p>
     <label>固定慢延迟 delay_ms（0–60000）</label>
     <div class="row">
       <input id="slowMs" value="1500" inputmode="numeric">
       <button id="btnSlowSet">设置延迟</button>
       <button id="btnSlowOff">关闭延迟</button>
+    </div>
+    <label>网关 gzip 压缩延迟 delay_ms（0–60000，演练迟到压缩）</label>
+    <div class="row">
+      <input id="gzipMs" value="1500" inputmode="numeric">
+      <button id="btnGzipSet">设置压缩延迟</button>
+      <button id="btnGzipOff">关闭压缩延迟</button>
     </div>
     <div class="row" style="margin-top:10px">
       <button class="danger" id="btnGateArm">🔒 武装闸门（挂起模板请求）</button>
@@ -120,14 +126,14 @@
   <!-- 缓存观测 -->
   <section class="card">
     <h2>④ 网关缓存状态</h2>
-    <p class="desc">语言桶相互独立；generation 为缓存代次，commit_rejected_generation 记录被代次拦截的迟到提交。</p>
+    <p class="desc">语言桶相互独立；generation 为缓存代次，commit_rejected_generation 记录被代次拦截的迟到提交。gz 列为该正文的 gzip 变体状态（none/compressing/ready/not-smaller）与字节数。</p>
     <div class="row">
       <button id="btnCacheRefresh">刷新缓存</button>
       <button id="btnExpireAll">全部置过期</button>
       <button class="danger" id="btnCacheClear">清空缓存</button>
     </div>
     <div class="scroll"><table id="cacheTable"><thead><tr>
-      <th>key</th><th>state</th><th>etag</th><th>gen</th><th>wait</th><th>bytes</th><th>sha16</th><th>TTLs</th><th>outcome</th>
+      <th>key</th><th>state</th><th>etag</th><th>gen</th><th>wait</th><th>bytes</th><th>gz</th><th>gzB</th><th>sha16</th><th>TTLs</th><th>outcome</th>
     </tr></thead><tbody></tbody></table></div>
     <div class="meta" id="cacheMetrics"></div>
   </section>
@@ -196,10 +202,15 @@ async function doGet(times = 1) {
     ['X-Cache-Commit', h.get('x-cache-commit')],
     ['X-Cache-Key', h.get('x-cache-key')],
     ['X-Cache-Generation', h.get('x-cache-generation')],
+    ['Content-Encoding', h.get('content-encoding') || 'identity'],
+    ['X-Gzip-Status', h.get('x-gzip-status')],
     ['ETag', h.get('etag')],
+    ['X-Identity-ETag', h.get('x-identity-etag') || '(同 ETag)'],
+    ['Vary', h.get('vary')],
     ['Cache-Control', h.get('cache-control')],
     ['X-Origin-Request-Id', h.get('x-origin-request-id')],
     times > 1 ? ['五次 X-Cache', out.map(o => o.r.headers.get('x-cache')).join(' → ')] : null,
+    times > 1 ? ['五次 X-Gzip-Status', out.map(o => o.r.headers.get('x-gzip-status')).join(' → ')] : null,
   ].filter(Boolean));
 }
 $('btnGet').onclick = () => doGet(1);
@@ -236,6 +247,17 @@ $('btnSlowOff').onclick = async () => {
   await api('POST', '/api/admin/origin/slow', { delay_ms: 0 });
   $('slowMeta').textContent = '慢延迟已关闭'; refreshOrigin();
 };
+$('btnGzipSet').onclick = async () => {
+  const delay_ms = Math.max(0, Math.min(60000, parseInt($('gzipMs').value, 10) || 0));
+  const { status, data } = await api('POST', '/api/admin/gzip/config', { delay_ms });
+  $('slowMeta').textContent = `设置 gzip 压缩延迟 ${delay_ms}ms → HTTP ${status}; gzip_delay_ms=${data?.gzip_delay_ms}`;
+  refreshCache();
+};
+$('btnGzipOff').onclick = async () => {
+  $('gzipMs').value = 0;
+  await api('POST', '/api/admin/gzip/config', { delay_ms: 0 });
+  $('slowMeta').textContent = 'gzip 压缩延迟已关闭'; refreshCache();
+};
 $('btnGateArm').onclick = async () => {
   const { status, data } = await api('POST', '/api/admin/origin/gate/arm');
   $('slowMeta').textContent = `闸门已武装 → HTTP ${status}; gate_closed=${data?.origin_state?.gate_closed}`;
@@ -249,15 +271,19 @@ $('btnGateRelease').onclick = async () => {
 
 async function refreshCache() {
   const { status, data } = await api('GET', '/api/admin/cache');
-  if (status !== 200) { $('cacheTable').querySelector('tbody').innerHTML = '<tr><td colspan=9>加载失败</td></tr>'; return; }
+  if (status !== 200) { $('cacheTable').querySelector('tbody').innerHTML = '<tr><td colspan=11>加载失败</td></tr>'; return; }
   const tb = $('cacheTable').querySelector('tbody');
   tb.innerHTML = (data.entries || []).map(e => `<tr>
     <td><b>${esc(e.key)}</b></td>
     <td><span class="tag ${esc(e.state)}">${esc(e.state)}</span></td>
     <td>${esc(e.etag)}</td><td>${e.generation}</td><td>${e.waiters}</td>
-    <td>${e.body_bytes}</td><td>${esc(e.body_sha256_16)}</td><td>${e.expires_in_s}s</td>
-    <td>${esc(e.last_outcome)}</td></tr>`).join('') || '<tr><td colspan=9 style="color:var(--muted)">（缓存为空）</td></tr>';
-  $('cacheMetrics').textContent = 'metrics: ' + Object.entries(data.metrics || {}).map(([k,v]) => `${k}=${v}`).join('  ');
+    <td>${e.body_bytes}</td>
+    <td><span class="tag ${e.gzip_state === 'ready' ? 'fresh' : (e.gzip_state === 'compressing' ? 'revalidating' : '')}">${esc(e.gzip_state)}${e.gzip_waiters ? '+' + e.gzip_waiters : ''}</span></td>
+    <td>${e.gzip_bytes ?? '—'}</td>
+    <td>${esc(e.body_sha256_16)}</td><td>${e.expires_in_s}s</td>
+    <td>${esc(e.last_outcome)}</td></tr>`).join('') || '<tr><td colspan=11 style="color:var(--muted)">（缓存为空）</td></tr>';
+  $('cacheMetrics').textContent = 'metrics: ' + Object.entries(data.metrics || {}).map(([k,v]) => `${k}=${v}`).join('  ')
+    + `\ngzip_delay_ms=${data.gzip_delay_ms}`;
 }
 $('btnCacheRefresh').onclick = refreshCache;
 $('btnCacheClear').onclick = async () => { await api('POST', '/api/admin/cache/clear', { reason: 'console' }); refreshCache(); };

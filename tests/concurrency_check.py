@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""换版时的并发复验 —— 端到端自测（仅 Python 标准库）。
+"""换版时的并发复验 + gzip 内容协商 —— 端到端自测（仅 Python 标准库）。
 
 被测系统：
   - gateway  : FastAPI 标签模板网关   （默认 http://127.0.0.1:8000）
@@ -19,11 +19,19 @@ http://gateway:8000 与 http://origin:8001）。
   S4     公版复验在途时换版并发布公版 v2（迟到 200）：4 并发单飞；
           迟到 200 的提交同样被代次拒绝；之后新请求 MISS 拿到 v2
   S5     慢回包延迟旋钮端到端生效
+  S6     gzip 压缩协商：接受 gzip 且更小才发 gzip；双格式各自强 ETag；
+          Vary 覆盖语言与编码；br/q=0 发 identity
+  S7     gzip 并发取件：6 并发只压缩 1 次（单飞共享）；identity 下载不等待压缩；
+          304 续期后 gzip 变体复用；回源复验仍用源站 ETag
+  S8     换版后迟到的压缩结果：只供已选中该正文的在途请求、响应 no-store、
+          不写回缓存、用完即释放（新请求重新压缩）
+  S9     压缩后不更小（源站切不可压缩正文）：发送 identity，判定随正文缓存
 
 退出码：全部 PASS -> 0；任一 FAIL -> 1。
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import sys
@@ -97,10 +105,12 @@ def wait_ready(url: str, path: str, timeout: float = 45.0) -> bool:
 # --------------------------------------------------------------------------- #
 # 业务 helpers
 # --------------------------------------------------------------------------- #
-def gw_template(lang: str | None = None, timeout: float = 45.0):
+def gw_template(lang: str | None = None, accept_encoding: str | None = None, timeout: float = 45.0):
     headers = {}
     if lang is not None:
         headers["Accept-Language"] = lang
+    if accept_encoding is not None:
+        headers["Accept-Encoding"] = accept_encoding
     return http("GET", GW + "/api/templates/inbound-label", headers=headers, timeout=timeout)
 
 
@@ -169,7 +179,7 @@ def wait_blocked(bucket: str, since: int, timeout: float = 12.0):
     return wait_for(_find, timeout=timeout)
 
 
-def start_concurrent_gw_get(lang: str | None, n: int):
+def start_concurrent_gw_get(lang: str | None, n: int, accept_encoding: str | None = None):
     """用屏障同时发起 n 个网关请求；在后台线程执行，返回 (thread, box)。
 
     box["results"] 是长度 n 的响应列表（请求全部完成后填充）。
@@ -183,7 +193,7 @@ def start_concurrent_gw_get(lang: str | None, n: int):
             barrier.wait(timeout=15)
         except threading.BrokenBarrierError:
             pass
-        box["results"][i] = gw_template(lang)
+        box["results"][i] = gw_template(lang, accept_encoding=accept_encoding)
 
     def runner():
         with ThreadPoolExecutor(max_workers=n) as pool:
@@ -201,11 +211,11 @@ def collect_results(thread, box, timeout: float = 40.0):
     return box.get("results", [])
 
 
-def start_background_get(lang: str | None):
+def start_background_get(lang: str | None, accept_encoding: str | None = None):
     box: dict = {}
 
     def runner():
-        box["resp"] = gw_template(lang)
+        box["resp"] = gw_template(lang, accept_encoding=accept_encoding)
 
     thread = threading.Thread(target=runner, daemon=True)
     thread.start()
@@ -243,6 +253,7 @@ def scenario_docs():
         "/api/admin/cache",
         "/api/admin/cache/expire",
         "/api/admin/cache/clear",
+        "/api/admin/gzip/config",
         "/api/admin/origin/slow",
         "/api/admin/origin/config",
         "/api/admin/origin/gate/arm",
@@ -252,12 +263,13 @@ def scenario_docs():
         "/api/admin/reset",
     ]
     missing = [p for p in required if p not in paths]
-    check("DOCS-2", "OpenAPI 覆盖取模板/换版/慢回包/缓存/重置全部接口", not missing,
+    check("DOCS-2", "OpenAPI 覆盖取模板/换版/慢回包/缓存/压缩演练/重置全部接口", not missing,
           f"missing={missing}" if missing else f"{len(required)} paths present")
-    # 模板接口必须声明 Accept-Language 头参数
+    # 模板接口必须声明 Accept-Language 与 Accept-Encoding 头参数
     tpl = paths.get("/api/templates/inbound-label", {}).get("get", {})
     param_names = [p.get("name") for p in tpl.get("parameters", [])]
-    check("DOCS-3", "模板接口在 /docs 暴露 Accept-Language 头参数", "Accept-Language" in param_names,
+    check("DOCS-3", "模板接口在 /docs 暴露 Accept-Language 与 Accept-Encoding 头参数",
+          "Accept-Language" in param_names and "Accept-Encoding" in param_names,
           f"params={param_names}")
     status, _, raw = http("GET", GW + "/", timeout=10)
     check("DOCS-4", "根路径中文控制台可访问", status == 200 and "入库标签模板网关".encode() in raw,
@@ -278,8 +290,9 @@ def scenario_s0_public_prime():
     check("S0-2", "首次请求网关 X-Cache=MISS 且键为 default",
           hget(r1, "x-cache") == "MISS" and hget(r1, "x-cache-key") == "default",
           f"X-Cache={hget(r1, 'x-cache')}, key={hget(r1, 'x-cache-key')}")
-    check("S0-3", "网关透传源站 ETag \"pub-1\" 与 Vary",
-          hget(r1, "etag") == '"pub-1"' and hget(r1, "vary") == "Accept-Language",
+    check("S0-3", "网关透传源站 ETag \"pub-1\"，Vary 同时覆盖语言与编码",
+          hget(r1, "etag") == '"pub-1"' and "accept-language" in (hget(r1, "vary") or "").lower()
+          and "accept-encoding" in (hget(r1, "vary") or "").lower(),
           f"etag={hget(r1, 'etag')}, vary={hget(r1, 'vary')}")
 
     r2 = gw_template(None)
@@ -636,6 +649,265 @@ def scenario_s5_slow_knob():
           and "ZH-TEMPLATE-v1" in body_text(r2), f"elapsed={elapsed2:.3f}s")
 
 
+def scenario_s6_gzip_negotiation():
+    print("\n== S6 gzip 压缩协商：更小才发 + 双格式强 ETag + Vary 语言与编码 ==")
+    reset_all()
+    m_base = gw_cache().get("metrics", {})
+
+    r_id = gw_template(None)
+    vary = (hget(r_id, "vary") or "").lower()
+    check("S6-1", "不带 Accept-Encoding：identity 原格式、源站强 ETag、Vary 覆盖语言与编码",
+          r_id[0] == 200 and hget(r_id, "content-encoding") is None
+          and hget(r_id, "x-content-encoding") == "identity"
+          and hget(r_id, "etag") == '"pub-1"'
+          and "accept-language" in vary and "accept-encoding" in vary
+          and hget(r_id, "x-gzip-status") == "not-accepted",
+          f"vary={hget(r_id, 'vary')}, etag={hget(r_id, 'etag')}")
+    identity_body = r_id[2]
+
+    r_gz = gw_template(None, accept_encoding="gzip")
+    gz_body = r_gz[2]
+    check("S6-2", "Accept-Encoding: gzip -> Content-Encoding: gzip，解压后与 identity 逐字节一致",
+          r_gz[0] == 200 and hget(r_gz, "content-encoding") == "gzip"
+          and gzip.decompress(gz_body) == identity_body,
+          f"gzip={len(gz_body)}B identity={len(identity_body)}B")
+
+    gz_etag = hget(r_gz, "etag") or ""
+    check("S6-3", "压缩后更小才发送；gzip 用独立强 ETag（源站 ETag 派生，非弱校验器）",
+          len(gz_body) < len(identity_body)
+          and gz_etag == '"pub-1-gz"' and not gz_etag.lower().startswith("w/")
+          and gz_etag != hget(r_id, "etag")
+          and hget(r_gz, "x-identity-etag") == '"pub-1"',
+          f"etag={gz_etag}, {len(gz_body)}B < {len(identity_body)}B")
+    check("S6-4", "首次 gzip 触发压缩（X-Gzip-Status=compressed），响应仍按 max-age 可缓存",
+          hget(r_gz, "x-gzip-status") == "compressed"
+          and (hget(r_gz, "cache-control") or "").startswith("public"),
+          f"status={hget(r_gz, 'x-gzip-status')}, cc={hget(r_gz, 'cache-control')}")
+
+    m0 = gw_cache().get("metrics", {})
+    r_gz2 = gw_template(None, accept_encoding="gzip")
+    m1 = gw_cache().get("metrics", {})
+    comp_delta = m1.get("gzip_compressions", 0) - m0.get("gzip_compressions", 0)
+    check("S6-5", "同一正文第二次 gzip 请求复用缓存变体（hit），不再重复压缩",
+          hget(r_gz2, "x-gzip-status") == "hit" and r_gz2[2] == gz_body and comp_delta == 0,
+          f"status={hget(r_gz2, 'x-gzip-status')}, compressions delta={comp_delta}")
+
+    r_br = gw_template(None, accept_encoding="br")
+    r_q0 = gw_template(None, accept_encoding="gzip;q=0")
+    r_multi = gw_template(None, accept_encoding="deflate, gzip")
+    check("S6-6", "br / gzip;q=0 发 identity；deflate,gzip 发 gzip（Accept-Encoding 解析正确）",
+          hget(r_br, "x-gzip-status") == "not-accepted" and hget(r_br, "content-encoding") is None
+          and hget(r_q0, "x-gzip-status") == "not-accepted" and hget(r_q0, "content-encoding") is None
+          and hget(r_multi, "content-encoding") == "gzip",
+          f"br={hget(r_br, 'x-gzip-status')}, q0={hget(r_q0, 'x-gzip-status')}, "
+          f"multi={hget(r_multi, 'x-gzip-status')}")
+
+    entry = gw_entry("default")
+    check("S6-7", "缓存快照暴露 gzip 变体状态（ready / 字节数 / 派生 ETag）",
+          entry is not None and entry.get("gzip_state") == "ready"
+          and entry.get("gzip_bytes") == len(gz_body) and entry.get("gzip_etag") == '"pub-1-gz"',
+          f"gzip={entry and (entry.get('gzip_state'), entry.get('gzip_bytes'), entry.get('gzip_etag'))}")
+
+    m_end = gw_cache().get("metrics", {})
+    check("S6-8", "gzip 计数器：本场景只压缩 1 次、有复用命中、累计节省字节 > 0",
+          m_end.get("gzip_compressions", 0) - m_base.get("gzip_compressions", 0) == 1
+          and m_end.get("gzip_hit", 0) - m_base.get("gzip_hit", 0) >= 1
+          and m_end.get("gzip_served", 0) - m_base.get("gzip_served", 0) >= 2
+          and m_end.get("gzip_bytes_saved", 0) - m_base.get("gzip_bytes_saved", 0) > 0,
+          f"compressions={m_end.get('gzip_compressions', 0) - m_base.get('gzip_compressions', 0)}, "
+          f"saved={m_end.get('gzip_bytes_saved', 0) - m_base.get('gzip_bytes_saved', 0)}")
+
+
+def scenario_s7_gzip_concurrency_and_reuse():
+    print("\n== S7 gzip 并发取件单飞 + identity 不等待压缩 + 304 后复用 ==")
+    reset_all()
+    st, sw = jpost(GW + "/api/admin/switch-mode", {"mode": "i18n"})
+    assert st == 200 and sw.get("ok") is True
+    r_prime = gw_template("zh-CN")
+    assert hget(r_prime, "x-cache") == "MISS"
+    zh_identity = r_prime[2]
+
+    st, cfg = jpost(GW + "/api/admin/gzip/config", {"delay_ms": 800})
+    check("S7-1", "网关 gzip 压缩延迟设置成功（800ms，演练并发/竞态用）",
+          st == 200 and cfg.get("gzip_delay_ms") == 800, f"HTTP {st}")
+
+    m_base = gw_cache().get("metrics", {})
+    n = 6
+    batch_thread, batch_box = start_concurrent_gw_get("zh-CN", n, accept_encoding="gzip")
+
+    def _zh_compressing():
+        entry = gw_entry("zh")
+        return entry if entry and entry.get("gzip_state") == "compressing" else None
+
+    check("S7-2", "并发 gzip 请求到达后条目进入 compressing（压缩单飞在途）",
+          wait_for(_zh_compressing, timeout=8) is not None,
+          f"gzip_state={gw_entry('zh') and gw_entry('zh').get('gzip_state')}")
+
+    responses = collect_results(batch_thread, batch_box, timeout=45)
+    ok_all = all(r is not None and r[0] == 200 for r in responses)
+    bodies = {r[2] for r in responses if r}
+    statuses = [hget(r, "x-gzip-status") for r in responses if r]
+    check("S7-3", "6 个并发 gzip 请求全部 200、同一份 gzip 字节、同一派生强 ETag",
+          ok_all and len(bodies) == 1
+          and all(hget(r, "content-encoding") == "gzip" for r in responses)
+          and all(hget(r, "etag") == '"zh-1-gz"' for r in responses),
+          f"distinct_bodies={len(bodies)}, etags={sorted({hget(r, 'etag') for r in responses if r})}")
+    m1 = gw_cache().get("metrics", {})
+    comp_delta = m1.get("gzip_compressions", 0) - m_base.get("gzip_compressions", 0)
+    shared_delta = m1.get("gzip_shared", 0) - m_base.get("gzip_shared", 0)
+    check("S7-4", "同一正文 6 并发只压缩 1 次（1 compressed + 5 shared）",
+          comp_delta == 1 and shared_delta == 5
+          and statuses.count("compressed") == 1 and statuses.count("shared") == 5,
+          f"compressions={comp_delta}, shared={shared_delta}, statuses={sorted(statuses)}")
+    check("S7-5", "并发 gzip 解压后都与 identity 正文逐字节一致",
+          len(bodies) == 1 and gzip.decompress(next(iter(bodies))) == zh_identity,
+          f"bodies={len(bodies)}")
+
+    # identity 下载不等待压缩：换 en 桶（尚无 gzip 变体），压缩在途时 identity 应立即返回
+    r_en = gw_template("en-US")
+    assert hget(r_en, "x-cache") == "MISS"
+    en_identity = r_en[2]
+    bg_thread, bg_box = start_background_get("en-US", accept_encoding="gzip")
+
+    def _en_compressing():
+        entry = gw_entry("en")
+        return entry if entry and entry.get("gzip_state") == "compressing" else None
+
+    assert wait_for(_en_compressing, timeout=8) is not None, "en 压缩未进入在途状态"
+    t0 = time.monotonic()
+    r_fast = gw_template("en-US")  # 无 Accept-Encoding -> identity
+    id_elapsed = time.monotonic() - t0
+    check("S7-6", "压缩在途期间 identity 下载照常、不等待压缩（远快于 800ms 压缩延迟）",
+          r_fast[0] == 200 and id_elapsed < 0.6 and r_fast[2] == en_identity
+          and hget(r_fast, "x-gzip-status") == "not-accepted",
+          f"identity elapsed={id_elapsed:.3f}s（压缩延迟 0.8s）")
+    bg_thread.join(timeout=30)
+    r_slow = bg_box.get("resp")
+    check("S7-7", "在途 gzip 请求正常完成并解压一致",
+          r_slow is not None and r_slow[0] == 200
+          and hget(r_slow, "x-gzip-status") == "compressed"
+          and gzip.decompress(r_slow[2]) == en_identity,
+          f"status={r_slow and hget(r_slow, 'x-gzip-status')}")
+    jpost(GW + "/api/admin/gzip/config", {"delay_ms": 0})
+
+    # 304 续期后 gzip 变体复用；回源复验仍用源站 ETag
+    st, _ = jpost(GW + "/api/admin/cache/expire", {"key": "zh"})
+    assert st == 200
+    since = seq_base()
+    m_before = gw_cache().get("metrics", {})
+    r_rev = gw_template("zh-CN")
+    check("S7-8", "zh 条目过期后复验为 REVALIDATED_304（源站版本未变）",
+          hget(r_rev, "x-cache") == "REVALIDATED_304", f"x-cache={hget(r_rev, 'x-cache')}")
+    zh_recs = origin_hits(since=since, bucket="zh")
+    check("S7-9", "回源复验仍用源站 ETag（If-None-Match \"zh-1\"，而非 gzip 派生 ETag）",
+          len(zh_recs) == 1 and zh_recs[0].get("inm") == '"zh-1"' and zh_recs[0].get("status") == 304,
+          f"records={[(r.get('inm'), r.get('status')) for r in zh_recs]}")
+    r_gz3 = gw_template("zh-CN", accept_encoding="gzip")
+    m_after = gw_cache().get("metrics", {})
+    comp_delta2 = m_after.get("gzip_compressions", 0) - m_before.get("gzip_compressions", 0)
+    check("S7-10", "304 续期后 gzip 变体直接复用（hit），不再重新压缩",
+          hget(r_gz3, "x-gzip-status") == "hit" and hget(r_gz3, "etag") == '"zh-1-gz"'
+          and comp_delta2 == 0,
+          f"status={hget(r_gz3, 'x-gzip-status')}, compressions delta={comp_delta2}")
+
+
+def scenario_s8_gzip_late_after_switch():
+    print("\n== S8 换版后迟到的压缩结果：只供在途请求、no-store、用完即释放 ==")
+    reset_all()
+    st, sw = jpost(GW + "/api/admin/switch-mode", {"mode": "i18n"})
+    assert st == 200 and sw.get("ok") is True
+    r_prime = gw_template("zh-CN")
+    assert hget(r_prime, "x-cache") == "MISS"
+    zh_identity = r_prime[2]
+
+    jpost(GW + "/api/admin/gzip/config", {"delay_ms": 1500})
+    m_base = gw_cache().get("metrics", {})
+    n = 3
+    batch_thread, batch_box = start_concurrent_gw_get("zh-CN", n, accept_encoding="gzip")
+
+    def _zh_compressing():
+        entry = gw_entry("zh")
+        return entry if entry and entry.get("gzip_state") == "compressing" else None
+
+    check("S8-1", "3 个并发 gzip 请求触发在途压缩（compressing）",
+          wait_for(_zh_compressing, timeout=8) is not None,
+          f"gzip_state={gw_entry('zh') and gw_entry('zh').get('gzip_state')}")
+    time.sleep(0.3)  # 让其余 2 个请求接入压缩单飞
+
+    st, sw = jpost(GW + "/api/admin/switch-mode", {"mode": "public"})
+    check("S8-2", "压缩在途期间换版成功，zh 缓存条目被代次失效摘除",
+          st == 200 and sw.get("cache_entries_removed", 0) >= 1 and gw_entry("zh") is None,
+          f"removed={sw.get('cache_entries_removed')}")
+
+    responses = collect_results(batch_thread, batch_box, timeout=45)
+    ok_all = all(r is not None and r[0] == 200 for r in responses)
+    check("S8-3", "迟到的压缩结果仍交给已选中旧正文的在途请求（旧 ZH-v1 的 gzip）",
+          ok_all
+          and all(hget(r, "content-encoding") == "gzip" for r in responses)
+          and all(gzip.decompress(r[2]) == zh_identity for r in responses)
+          and all(hget(r, "etag") == '"zh-1-gz"' for r in responses),
+          f"statuses={[r[0] if r else None for r in responses]}")
+    ccs = [hget(r, "cache-control") for r in responses]
+    gss = [hget(r, "x-gzip-status") for r in responses]
+    check("S8-4", "迟到压缩的响应全部标明不可缓存（no-store）且 X-Gzip-Status=late",
+          all(cc == "no-store" for cc in ccs) and all(s == "late" for s in gss),
+          f"cc={sorted(set(ccs))}, gzip-status={sorted(set(gss))}")
+    m1 = gw_cache().get("metrics", {})
+    check("S8-5", "3 并发只压缩 1 次；迟到提交被拦截（事件级 1 次）；缓存无任何回写",
+          m1.get("gzip_compressions", 0) - m_base.get("gzip_compressions", 0) == 1
+          and m1.get("gzip_late_rejected", 0) - m_base.get("gzip_late_rejected", 0) == 1
+          and m1.get("gzip_shared", 0) - m_base.get("gzip_shared", 0) == 2
+          and gw_entry("zh") is None,
+          f"comp={m1.get('gzip_compressions', 0) - m_base.get('gzip_compressions', 0)}, "
+          f"late={m1.get('gzip_late_rejected', 0) - m_base.get('gzip_late_rejected', 0)}, "
+          f"keys={[e['key'] for e in gw_cache().get('entries', [])]}")
+
+    # 用完即释放：新请求必须 MISS 新正文并重新压缩，而不是复用迟到字节
+    jpost(GW + "/api/admin/gzip/config", {"delay_ms": 0})
+    r_new = gw_template("zh-CN", accept_encoding="gzip")
+    m2 = gw_cache().get("metrics", {})
+    check("S8-6", "换版后新 gzip 请求 MISS 新正文并重新压缩（迟到字节已释放、不复用）",
+          hget(r_new, "x-cache") == "MISS" and hget(r_new, "x-gzip-status") == "compressed"
+          and "PUBLIC-TEMPLATE-v1" in gzip.decompress(r_new[2]).decode("utf-8", "replace")
+          and m2.get("gzip_compressions", 0) - m1.get("gzip_compressions", 0) == 1,
+          f"status={hget(r_new, 'x-gzip-status')}, "
+          f"comp delta={m2.get('gzip_compressions', 0) - m1.get('gzip_compressions', 0)}")
+
+
+def scenario_s9_gzip_not_smaller():
+    print("\n== S9 压缩后不更小 -> 发送 identity（判定随正文缓存） ==")
+    reset_all()
+    st, cfg = jpost(GW + "/api/admin/origin/config", {"raw_random_body_bytes": 4096})
+    check("S9-1", "源站切换为不可压缩正文（4KB 确定性伪随机字节）",
+          st == 200 and cfg.get("origin_state", {}).get("raw_random_body_bytes") == 4096,
+          f"HTTP {st}")
+
+    m_base = gw_cache().get("metrics", {})
+    r1 = gw_template(None, accept_encoding="gzip")
+    check("S9-2", "压缩后不更小：发送 identity 原格式（无 Content-Encoding），X-Gzip-Status=not-smaller",
+          r1[0] == 200 and hget(r1, "content-encoding") is None
+          and hget(r1, "x-gzip-status") == "not-smaller"
+          and len(r1[2]) == 4096 and hget(r1, "etag") == '"pub-1"',
+          f"len={len(r1[2])}, status={hget(r1, 'x-gzip-status')}")
+
+    r2 = gw_template(None, accept_encoding="gzip")
+    m1 = gw_cache().get("metrics", {})
+    check("S9-3", "不划算的判定随正文缓存：第二次 gzip 请求不再重复压缩",
+          hget(r2, "x-gzip-status") == "not-smaller"
+          and m1.get("gzip_compressions", 0) - m_base.get("gzip_compressions", 0) == 1
+          and m1.get("gzip_not_smaller", 0) - m_base.get("gzip_not_smaller", 0) == 1,
+          f"comp delta={m1.get('gzip_compressions', 0) - m_base.get('gzip_compressions', 0)}")
+
+    _, _, origin_raw = http("GET", ORIGIN + "/templates/inbound-label")
+    entry = gw_entry("default")
+    check("S9-4", "identity 正文与源站逐字节一致；缓存快照记录 not-smaller 判定",
+          r1[2] == origin_raw and entry is not None
+          and entry.get("gzip_state") == "not-smaller"
+          and (entry.get("gzip_bytes") or 0) >= 4096,
+          f"entry={entry and (entry.get('gzip_state'), entry.get('gzip_bytes'))}")
+    reset_all()  # 恢复普通模板正文，避免影响后续场景
+
+
 def main() -> int:
     print("=" * 78)
     print("标签模板网关 · 换版并发复验自测")
@@ -660,6 +932,10 @@ def main() -> int:
         scenario_s3_late_304_public_no_repopulate,
         scenario_s4_late_200_concurrent_switch,
         scenario_s5_slow_knob,
+        scenario_s6_gzip_negotiation,
+        scenario_s7_gzip_concurrency_and_reuse,
+        scenario_s8_gzip_late_after_switch,
+        scenario_s9_gzip_not_smaller,
     ):
         try:
             scenario()

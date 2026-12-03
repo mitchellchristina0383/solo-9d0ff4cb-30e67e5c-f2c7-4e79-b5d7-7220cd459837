@@ -48,6 +48,8 @@ services:
       ORIGIN_BASE_URL: "http://origin:8001"
       GATEWAY_DEFAULT_MAX_AGE: "10"
       ORIGIN_READ_TIMEOUT_S: "60"
+      # gzip 压缩的人为延迟（毫秒），仅演练“迟到压缩”竞态用；生产保持 0
+      GATEWAY_GZIP_DELAY_MS: "0"
     ports:
       - "8000:8000"
     healthcheck:

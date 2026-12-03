@@ -63,6 +63,9 @@ class OriginClient:
             headers["Accept-Language"] = accept_language
         if if_none_match:
             headers["If-None-Match"] = if_none_match
+        # 回源始终取 identity 原格式：缓存正文与源站 ETag 都对应原格式；
+        # gzip 只是网关 ↔ 终端之间的表示层，绝不在回源时引入。
+        headers["Accept-Encoding"] = "identity"
         return await self.request("GET", "/templates/inbound-label", headers=headers)
 
     # ---- 运维接口透传 -----------------------------------------------------

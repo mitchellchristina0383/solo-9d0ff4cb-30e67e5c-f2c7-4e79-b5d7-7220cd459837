@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import time
 import uuid
@@ -80,6 +81,19 @@ def render_template(variant: str, version: int) -> str:
         "============================================================\n"
     )
 
+
+def prng_body(variant: str, version: int, nbytes: int) -> bytes:
+    """确定性伪随机字节正文（sha256 链）：同一 (variant, version) 字节稳定，
+    内容近似不可压缩 —— 模拟“本身已是压缩/加密资源”的模板，
+    用于演练网关“压缩后不更小就不发 gzip”的分支。
+    """
+    out = bytearray()
+    counter = 0
+    while len(out) < nbytes:
+        out.extend(hashlib.sha256(f"raw:{variant}:{version}:{counter}".encode()).digest())
+        counter += 1
+    return bytes(out[:nbytes])
+
 @dataclass
 class OriginState:
     mode: Literal["public", "i18n"] = "public"
@@ -87,6 +101,8 @@ class OriginState:
     slow_delay_ms: int = 0
     gate_closed: bool = False
     gate_wait_timeouts: int = 0
+    #: >0 时模板正文替换为等量确定性伪随机字节（模拟不可压缩资源）
+    raw_random_body_bytes: int = 0
     versions: dict[str, int] = field(default_factory=lambda: {"public": 1, "zh": 1, "en": 1})
     requests: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=400))
     seq: int = 0
@@ -103,6 +119,7 @@ class OriginState:
             "slow_delay_ms": self.slow_delay_ms,
             "gate_closed": self.gate_closed,
             "gate_wait_timeouts": self.gate_wait_timeouts,
+            "raw_random_body_bytes": self.raw_random_body_bytes,
             "versions": dict(self.versions),
             "counters": dict(self.counters),
             "total_template_requests": self.total_template_requests,
@@ -147,6 +164,10 @@ class PublishIn(BaseModel):
 class ConfigIn(BaseModel):
     max_age: int | None = Field(default=None, ge=0, le=86400, description="模板响应 Cache-Control 的 max-age 秒数")
     delay_ms: int | None = Field(default=None, ge=0, le=60000, description="每个模板请求固定慢回包延迟毫秒")
+    raw_random_body_bytes: int | None = Field(
+        default=None, ge=0, le=2_000_000,
+        description=">0 时模板正文替换为等量确定性伪随机字节（不可压缩），0 恢复正常模板",
+    )
 
 
 class SlowIn(BaseModel):
@@ -254,6 +275,14 @@ async def get_inbound_label(request: Request) -> Response:
             bump(f"template:{variant}:304")
             return Response(status_code=304, headers=headers)
 
+        if state.raw_random_body_bytes > 0:
+            # 演练用：确定性伪随机正文（不可压缩），ETag/版本语义不变
+            body_bytes = prng_body(variant, version, state.raw_random_body_bytes)
+            rec["status"] = 200
+            rec["duration_ms"] = int((time.monotonic() - t0) * 1000)
+            bump(f"template:{variant}:200")
+            return Response(content=body_bytes, media_type="application/octet-stream", headers=headers)
+
         body = render_template(variant, version)
         rec["status"] = 200
         rec["duration_ms"] = int((time.monotonic() - t0) * 1000)
@@ -317,12 +346,14 @@ async def publish(body: PublishIn) -> dict[str, Any]:
     return state.snapshot()
 
 
-@app.post("/admin/config", tags=["源站模拟"], summary="调整 max-age 与固定慢延迟")
+@app.post("/admin/config", tags=["源站模拟"], summary="调整 max-age、固定慢延迟与正文形态")
 async def configure(body: ConfigIn) -> dict[str, Any]:
     if body.max_age is not None:
         state.max_age = body.max_age
     if body.delay_ms is not None:
         state.slow_delay_ms = body.delay_ms
+    if body.raw_random_body_bytes is not None:
+        state.raw_random_body_bytes = body.raw_random_body_bytes
     return state.snapshot()
 
 
@@ -376,6 +407,7 @@ async def reset() -> dict[str, Any]:
     state.slow_delay_ms = 0
     state.gate_closed = False
     state.gate_wait_timeouts = 0
+    state.raw_random_body_bytes = 0
     state.versions = {"public": 1, "zh": 1, "en": 1}
     state.requests.clear()
     state.seq = 0

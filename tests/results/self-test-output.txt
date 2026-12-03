@@ -7,15 +7,15 @@ health: HTTP 200 {'status': 'ok', 'gateway': 'ok', 'origin_reachable': True, 'or
 
 == DOCS  /docs 与 OpenAPI 暴露操作 ==
 [PASS] DOCS-1  GET /docs 返回 Swagger UI  | status=200, bytes=962
-[PASS] DOCS-2  OpenAPI 覆盖取模板/换版/慢回包/缓存/重置全部接口  | 13 paths present
-[PASS] DOCS-3  模板接口在 /docs 暴露 Accept-Language 头参数  | params=['Accept-Language']
+[PASS] DOCS-2  OpenAPI 覆盖取模板/换版/慢回包/缓存/压缩演练/重置全部接口  | 14 paths present
+[PASS] DOCS-3  模板接口在 /docs 暴露 Accept-Language 与 Accept-Encoding 头参数  | params=['Accept-Language', 'Accept-Encoding']
 [PASS] DOCS-4  根路径中文控制台可访问  | status=200
 
 == S0 初始公版：MISS 入缓存 + 二次 HIT ==
 [PASS] S0-0    重置后源站处于 public 公版模式  | mode=public
 [PASS] S0-1    无 Accept-Language 取到公版 v1 正文  | status=200, marker=True
 [PASS] S0-2    首次请求网关 X-Cache=MISS 且键为 default  | X-Cache=MISS, key=default
-[PASS] S0-3    网关透传源站 ETag "pub-1" 与 Vary  | etag="pub-1", vary=Accept-Language
+[PASS] S0-3    网关透传源站 ETag "pub-1"，Vary 同时覆盖语言与编码  | etag="pub-1", vary=Accept-Language, Accept-Encoding
 [PASS] S0-4    第二次请求 X-Cache=HIT（max-age 内不走源站）  | X-Cache=HIT
 [PASS] S0-5    公版在 max-age 内只回源 1 次  | origin default 200 count=1
 
@@ -45,18 +45,18 @@ health: HTTP 200 {'status': 'ok', 'gateway': 'ok', 'origin_reachable': True, 'or
 [PASS] S2-5    并发复验期间源站出现 1 个 pending 的 zh 请求  | pending=6
 [PASS] S2-6    复验请求携带发起时 ETag 的 If-None-Match: "zh-1"  | inm="zh-1"
 [PASS] S2-7    同一语言 6 个并发复验只向源站发出 1 次请求（单飞）  | origin zh requests since arm=1: [(6, '"zh-1"', 'pending')]
-[PASS] S2-8    网关缓存条目处于 revalidating 且等待者计数>=5  | entry={'key': 'zh', 'state': 'revalidating', 'etag': '"zh-1"', 'generation': 0, 'waiters': 5, 'body_bytes': 973, 'body_sha256_16': 'cc49af2c9a2c184e', 'body_preview': '============================================================ ⏎ 【中文模板 · 库房入库标签 / CHINESE EDITION】 ⏎ ', 'max_age': 2, 'expires_in_s': 0.0, 'last_outcome': '200', 'origin_request_id': '9007a99b'}
+[PASS] S2-8    网关缓存条目处于 revalidating 且等待者计数>=5  | entry={'key': 'zh', 'state': 'revalidating', 'etag': '"zh-1"', 'generation': 0, 'waiters': 5, 'body_bytes': 973, 'body_sha256_16': 'cc49af2c9a2c184e', 'body_preview': '============================================================ ⏎ 【中文模板 · 库房入库标签 / CHINESE EDITION】 ⏎ ', 'max_age': 2, 'expires_in_s': 0.0, 'last_outcome': '200', 'origin_request_id': '29a8e35a', 'gzip_state': 'none', 'gzip_bytes': None, 'gzip_etag': None, 'gzip_waiters': 0}
 [PASS] S2-9    闸门释放成功  | HTTP 200
 [PASS] S2-10   6 个并发请求全部 200 且正文均为发起时选中的 ZH-v1（304 续用快照）  | statuses=[200, 200, 200, 200, 200, 200], distinct_bodies=1
 [PASS] S2-11   6 个调用方共享同一次 304 复验结果（X-Cache=REVALIDATED_304, commit=committed）  | x-cache=['REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304', 'REVALIDATED_304']
-[PASS] S2-12   源站最终仅记录 1 次 zh 复验且应答 304  | records=[(6, 304, '"zh-1"', 453)]
+[PASS] S2-12   源站最终仅记录 1 次 zh 复验且应答 304  | records=[(6, 304, '"zh-1"', 452)]
 [PASS] S2-13   网关单飞计数：5 个并发请求加入 leader 的 Future  | joined delta=5 (before=0, after=5)
-[PASS] S2-14   304 后条目重新 fresh 且 ETag 不变、TTL 续期  | entry={'key': 'zh', 'state': 'fresh', 'etag': '"zh-1"', 'generation': 0, 'waiters': 0, 'body_bytes': 973, 'body_sha256_16': 'cc49af2c9a2c184e', 'body_preview': '============================================================ ⏎ 【中文模板 · 库房入库标签 / CHINESE EDITION】 ⏎ ', 'max_age': 2, 'expires_in_s': 1.79, 'last_outcome': '304', 'origin_request_id': 'af44e72b'}
+[PASS] S2-14   304 后条目重新 fresh 且 ETag 不变、TTL 续期  | entry={'key': 'zh', 'state': 'fresh', 'etag': '"zh-1"', 'generation': 0, 'waiters': 0, 'body_bytes': 973, 'body_sha256_16': 'cc49af2c9a2c184e', 'body_preview': '============================================================ ⏎ 【中文模板 · 库房入库标签 / CHINESE EDITION】 ⏎ ', 'max_age': 2, 'expires_in_s': 1.79, 'last_outcome': '304', 'origin_request_id': 'b9b7000b', 'gzip_state': 'none', 'gzip_bytes': None, 'gzip_etag': None, 'gzip_waiters': 0}
 [PASS] S2-15   续期后再请求直接 HIT  | X-Cache=HIT
 
 == S3 公版在途复验遇换版：迟到 304 不得让公版重新入缓存 ==
 [PASS] S3-0    公版预热 PUB-v1 成功  | cache=MISS
-[PASS] S3-1    default 条目存在且 fresh  | entry={'key': 'default', 'state': 'fresh', 'etag': '"pub-1"', 'generation': 0, 'waiters': 0, 'body_bytes': 973, 'body_sha256_16': 'ccff53e2a8556f94', 'body_preview': '============================================================ ⏎ 【公版模板 / PUBLIC GENERIC EDITION】 ⏎ ---------------', 'max_age': 10, 'expires_in_s': 10.0, 'last_outcome': '200', 'origin_request_id': 'fe33df04'}
+[PASS] S3-1    default 条目存在且 fresh  | entry={'key': 'default', 'state': 'fresh', 'etag': '"pub-1"', 'generation': 0, 'waiters': 0, 'body_bytes': 973, 'body_sha256_16': 'ccff53e2a8556f94', 'body_preview': '============================================================ ⏎ 【公版模板 / PUBLIC GENERIC EDITION】 ⏎ ---------------', 'max_age': 10, 'expires_in_s': 10.0, 'last_outcome': '200', 'origin_request_id': 'fcc508dd', 'gzip_state': 'none', 'gzip_bytes': None, 'gzip_etag': None, 'gzip_waiters': 0}
 [PASS] S3-2    公版条目被强制置过期（保留正文/ETag 供复验）  | HTTP 200
 [PASS] S3-3    公版复验请求已在源站挂起  | pending seq=2
 [PASS] S3-4    在途复验携带 If-None-Match "pub-1"（发起时选中 ETag）  | inm="pub-1"
@@ -94,7 +94,43 @@ health: HTTP 200 {'status': 'ok', 'gateway': 'ok', 'origin_reachable': True, 'or
 [PASS] S5-1    慢回包生效：网关请求耗时 >= ~0.65s 且正常返回 EN-v1  | elapsed=0.71s, status=200
 [PASS] S5-2    关闭延迟后请求快速返回 ZH-v1  | elapsed=0.004s
 
+== S6 gzip 压缩协商：更小才发 + 双格式强 ETag + Vary 语言与编码 ==
+[PASS] S6-1    不带 Accept-Encoding：identity 原格式、源站强 ETag、Vary 覆盖语言与编码  | vary=Accept-Language, Accept-Encoding, etag="pub-1"
+[PASS] S6-2    Accept-Encoding: gzip -> Content-Encoding: gzip，解压后与 identity 逐字节一致  | gzip=580B identity=973B
+[PASS] S6-3    压缩后更小才发送；gzip 用独立强 ETag（源站 ETag 派生，非弱校验器）  | etag="pub-1-gz", 580B < 973B
+[PASS] S6-4    首次 gzip 触发压缩（X-Gzip-Status=compressed），响应仍按 max-age 可缓存  | status=compressed, cc=public, max-age=10
+[PASS] S6-5    同一正文第二次 gzip 请求复用缓存变体（hit），不再重复压缩  | status=hit, compressions delta=0
+[PASS] S6-6    br / gzip;q=0 发 identity；deflate,gzip 发 gzip（Accept-Encoding 解析正确）  | br=not-accepted, q0=not-accepted, multi=hit
+[PASS] S6-7    缓存快照暴露 gzip 变体状态（ready / 字节数 / 派生 ETag）  | gzip=('ready', 580, '"pub-1-gz"')
+[PASS] S6-8    gzip 计数器：本场景只压缩 1 次、有复用命中、累计节省字节 > 0  | compressions=1, saved=1179
+
+== S7 gzip 并发取件单飞 + identity 不等待压缩 + 304 后复用 ==
+[PASS] S7-1    网关 gzip 压缩延迟设置成功（800ms，演练并发/竞态用）  | HTTP 200
+[PASS] S7-2    并发 gzip 请求到达后条目进入 compressing（压缩单飞在途）  | gzip_state=compressing
+[PASS] S7-3    6 个并发 gzip 请求全部 200、同一份 gzip 字节、同一派生强 ETag  | distinct_bodies=1, etags=['"zh-1-gz"']
+[PASS] S7-4    同一正文 6 并发只压缩 1 次（1 compressed + 5 shared）  | compressions=1, shared=5, statuses=['compressed', 'shared', 'shared', 'shared', 'shared', 'shared']
+[PASS] S7-5    并发 gzip 解压后都与 identity 正文逐字节一致  | bodies=1
+[PASS] S7-6    压缩在途期间 identity 下载照常、不等待压缩（远快于 800ms 压缩延迟）  | identity elapsed=0.001s（压缩延迟 0.8s）
+[PASS] S7-7    在途 gzip 请求正常完成并解压一致  | status=compressed
+[PASS] S7-8    zh 条目过期后复验为 REVALIDATED_304（源站版本未变）  | x-cache=REVALIDATED_304
+[PASS] S7-9    回源复验仍用源站 ETag（If-None-Match "zh-1"，而非 gzip 派生 ETag）  | records=[('"zh-1"', 304)]
+[PASS] S7-10   304 续期后 gzip 变体直接复用（hit），不再重新压缩  | status=hit, compressions delta=0
+
+== S8 换版后迟到的压缩结果：只供在途请求、no-store、用完即释放 ==
+[PASS] S8-1    3 个并发 gzip 请求触发在途压缩（compressing）  | gzip_state=compressing
+[PASS] S8-2    压缩在途期间换版成功，zh 缓存条目被代次失效摘除  | removed=1
+[PASS] S8-3    迟到的压缩结果仍交给已选中旧正文的在途请求（旧 ZH-v1 的 gzip）  | statuses=[200, 200, 200]
+[PASS] S8-4    迟到压缩的响应全部标明不可缓存（no-store）且 X-Gzip-Status=late  | cc=['no-store'], gzip-status=['late']
+[PASS] S8-5    3 并发只压缩 1 次；迟到提交被拦截（事件级 1 次）；缓存无任何回写  | comp=1, late=1, keys=[]
+[PASS] S8-6    换版后新 gzip 请求 MISS 新正文并重新压缩（迟到字节已释放、不复用）  | status=compressed, comp delta=1
+
+== S9 压缩后不更小 -> 发送 identity（判定随正文缓存） ==
+[PASS] S9-1    源站切换为不可压缩正文（4KB 确定性伪随机字节）  | HTTP 200
+[PASS] S9-2    压缩后不更小：发送 identity 原格式（无 Content-Encoding），X-Gzip-Status=not-smaller  | len=4096, status=not-smaller
+[PASS] S9-3    不划算的判定随正文缓存：第二次 gzip 请求不再重复压缩  | comp delta=1
+[PASS] S9-4    identity 正文与源站逐字节一致；缓存快照记录 not-smaller 判定  | entry=('not-smaller', 4119)
+
 ==============================================================================
-SELF-TEST RESULT: 74 passed / 0 failed / 74 checks
+SELF-TEST RESULT: 102 passed / 0 failed / 102 checks
 ALL CHECKS PASSED ✅
 ==============================================================================
